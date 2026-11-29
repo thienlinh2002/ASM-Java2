@@ -1,0 +1,12 @@
+# File biên dịch
+bin/
+out/
+*.class
+
+# Dữ liệu sinh ra khi chạy chế độ File
+data/
+
+# IDE khác
+.idea/
+*.iml
+.vscode/
