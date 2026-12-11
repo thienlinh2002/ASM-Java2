@@ -1,10 +1,16 @@
+
 package library.service;
 
 import library.model.CopyStatus;
 import library.model.Document;
+import library.model.DocumentCopy;
 
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -38,14 +44,101 @@ public record Statistics(
      *   - cần bổ sung:      filter(d -> d.countCopies(CopyStatus.GOOD) == 0)
      */
     public static Statistics of(List<Document> docs) {
-        // TODO GĐ2: tính các số liệu bằng Stream API + Lambda rồi return new Statistics(...)
-        throw new UnsupportedOperationException("TODO GĐ2: Statistics.of");
+
+        if (docs == null) {
+            throw new IllegalArgumentException("Danh sách tài liệu không được null");
+        }
+
+        // 1. Tổng số tài liệu.
+        long totalDocuments = docs.size();
+
+        // 2. Tổng số bản sao.
+        long totalCopies = docs.stream()
+                .mapToLong(d -> d.getCopies().size())
+                .sum();
+
+        // 3. Đếm số bản sao theo từng trạng thái.
+        Map<CopyStatus, Long> copiesByStatus = new EnumMap<>(CopyStatus.class);
+
+        // Khởi tạo tất cả trạng thái với giá trị 0.
+        for (CopyStatus status : CopyStatus.values()) {
+            copiesByStatus.put(status, 0L);
+        }
+
+        // Gộp tất cả danh sách bản sao thành một Stream,
+        // sau đó nhóm theo trạng thái và đếm số lượng.
+        Map<CopyStatus, Long> statusCounts = docs.stream()
+                .flatMap(d -> d.getCopies().stream())
+                .collect(Collectors.groupingBy(
+                        DocumentCopy::getStatus,
+                        Collectors.counting()
+                ));
+
+        copiesByStatus.putAll(statusCounts);
+
+        // 4. Đếm số tài liệu theo thể loại.
+        // TreeMap giúp sắp xếp tên thể loại theo thứ tự tăng dần.
+        Map<String, Long> documentsByCategory = docs.stream()
+                .collect(Collectors.groupingBy(
+                        Document::getCategory,
+                        TreeMap::new,
+                        Collectors.counting()
+                ));
+
+        // 5. Top 3 tài liệu có nhiều bản sao GOOD nhất.
+        List<Document> topGoodCopies = docs.stream()
+                .sorted(Comparator.comparingLong(
+                        (Document d) -> d.countCopies(CopyStatus.GOOD)
+                ).reversed())
+                .limit(3)
+                .collect(Collectors.toList());
+
+        // 6. Tài liệu không còn bản sao GOOD nào.
+        List<Document> needMoreCopies = docs.stream()
+                .filter(d -> d.countCopies(CopyStatus.GOOD) == 0)
+                .collect(Collectors.toList());
+
+        // 7. Top 3 tác giả có nhiều tài liệu nhất.
+        Map<String, Long> topAuthors = docs.stream()
+                .collect(Collectors.groupingBy(
+                        Document::getAuthor,
+                        Collectors.counting()
+                ))
+                .entrySet()
+                .stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(3)
+                .collect(Collectors.toMap(
+                        Map.Entry::getKey,
+                        Map.Entry::getValue,
+                        (a, b) -> a,
+                        LinkedHashMap::new
+                ));
+
+        return new Statistics(
+                totalDocuments,
+                totalCopies,
+                copiesByStatus,
+                documentsByCategory,
+                topGoodCopies,
+                needMoreCopies,
+                topAuthors
+        );
     }
 
     /** Tỉ lệ % bản sao theo trạng thái (totalCopies = 0 thì 0%). */
     public Map<CopyStatus, Double> percentByStatus() {
-        // TODO GĐ2: Stream trên copiesByStatus.entrySet() + Collectors.toMap
-        throw new UnsupportedOperationException("TODO GĐ2: Statistics.percentByStatus");
+
+        return copiesByStatus.entrySet()
+                .stream()
+                .collect(Collectors.toMap(
+                        Map.Entry::getKey,
+                        entry -> totalCopies == 0
+                                ? 0.0
+                                : entry.getValue() * 100.0 / totalCopies,
+                        (a, b) -> a,
+                        () -> new EnumMap<>(CopyStatus.class)
+                ));
     }
 
     /** Hàm tiện ích nhỏ để in nhanh 1 map (minh họa Function làm tham số). */

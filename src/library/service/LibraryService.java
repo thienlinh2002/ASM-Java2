@@ -1,3 +1,4 @@
+
 package library.service;
 
 import library.exception.DuplicateIdException;
@@ -11,7 +12,12 @@ import library.model.SearchCriteria;
 import library.model.SortOption;
 import library.repository.DocumentRepository;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tầng nghiệp vụ: kiểm tra dữ liệu, kiểm tra trùng mã, rồi mới gọi Repository.
@@ -88,9 +94,58 @@ public class LibraryService {
      * Gợi ý: kiểm tra 1 <= quantity <= 100; lấy tài liệu; sinh mã tiếp theo (bỏ qua mã đã tồn tại);
      * gom thành List<DocumentCopy> rồi gọi repository.insertCopies(...) MỘT lần (transaction ở tầng repository).
      */
-    public List<String> addCopies(String documentId, int quantity, CopyStatus status) throws NotFoundException {
-        // TODO GĐ2
-        throw new UnsupportedOperationException("TODO GĐ2: LibraryService.addCopies");
+    public List<String> addCopies(String documentId, int quantity, CopyStatus status)
+            throws NotFoundException {
+
+        // Kiểm tra số lượng bản sao cần thêm.
+        if (quantity < 1 || quantity > 100) {
+            throw new IllegalArgumentException("Số lượng bản sao phải từ 1 đến 100");
+        }
+
+        if (status == null) {
+            throw new IllegalArgumentException("Trạng thái bản sao không hợp lệ");
+        }
+
+        // Chuẩn hóa mã tài liệu.
+        String docId = normalizeId(documentId);
+
+        // Kiểm tra tài liệu có tồn tại hay không.
+        Document document = repository.findById(docId)
+                .orElseThrow(() -> new NotFoundException("tài liệu", docId));
+
+        // Lấy danh sách mã bản sao hiện có của tài liệu.
+        Set<String> existingIds = document.getCopies().stream()
+                .map(copy -> copy.getId().toUpperCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+
+        List<DocumentCopy> newCopies = new ArrayList<>();
+        List<String> generatedIds = new ArrayList<>();
+
+        int number = 1;
+
+        // Sinh mã cho đến khi đủ số lượng yêu cầu.
+        while (newCopies.size() < quantity) {
+
+            String copyId = String.format("%s-C%02d", docId, number);
+            number++;
+
+            // Bỏ qua mã đã tồn tại trong tài liệu hoặc toàn bộ CSDL.
+            if (existingIds.contains(copyId) || repository.existsCopy(copyId)) {
+                continue;
+            }
+
+            newCopies.add(new DocumentCopy(copyId, docId, status));
+            generatedIds.add(copyId);
+
+            // Đánh dấu mã vừa sinh để tránh trùng trong chính danh sách mới.
+            existingIds.add(copyId);
+        }
+
+        // Chỉ gọi Repository một lần để thêm toàn bộ bản sao.
+        // Repository chịu trách nhiệm Transaction.
+        repository.insertCopies(newCopies);
+
+        return generatedIds;
     }
 
     public void updateCopyStatus(String copyId, CopyStatus status) throws NotFoundException {
@@ -111,14 +166,45 @@ public class LibraryService {
      * IllegalArgumentException; rồi gọi repository.updateCopyStatusByIds(...).
      */
     public int updateCopyStatusByIds(List<String> copyIds, CopyStatus status) {
-        // TODO GĐ2
-        throw new UnsupportedOperationException("TODO GĐ2: LibraryService.updateCopyStatusByIds");
+
+        if (copyIds == null) {
+            throw new IllegalArgumentException("Danh sách mã bản sao không được null");
+        }
+
+        if (status == null) {
+            throw new IllegalArgumentException("Trạng thái mới không hợp lệ");
+        }
+
+        // Chuẩn hóa danh sách mã bằng Stream API và Lambda.
+        List<String> normalizedIds = copyIds.stream()
+                .filter(id -> id != null)
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .map(id -> id.toUpperCase(Locale.ROOT))
+                .distinct()
+                .toList();
+
+        if (normalizedIds.isEmpty()) {
+            throw new IllegalArgumentException("Phải nhập ít nhất một mã bản sao");
+        }
+
+        // Chuyển danh sách đã chuẩn hóa xuống Repository.
+        return repository.updateCopyStatusByIds(normalizedIds, status);
     }
 
     /** GIAI ĐOẠN 2 – Đổi trạng thái mọi bản sao thỏa điều kiện. */
     public int updateCopyStatusByCondition(BulkStatusCondition condition) {
-        // TODO GĐ2
-        throw new UnsupportedOperationException("TODO GĐ2: LibraryService.updateCopyStatusByCondition");
+
+        if (condition == null) {
+            throw new IllegalArgumentException("Điều kiện cập nhật không được null");
+        }
+
+        if (condition.toStatus() == null) {
+            throw new IllegalArgumentException("Trạng thái mới không hợp lệ");
+        }
+
+        // Repository sẽ xây dựng câu SQL UPDATE dựa trên các điều kiện.
+        return repository.updateCopyStatusByCondition(condition);
     }
 
     // ===================== TÌM KIẾM / PHÂN TRANG =====================
@@ -145,9 +231,69 @@ public class LibraryService {
      * @return mảng {số tài liệu đã thêm, số bản sao đã thêm}
      */
     public int[] importFrom(DocumentRepository source) {
-        // TODO GĐ2 (liên kết 2 giai đoạn): duyệt source.findAll(); tài liệu chưa có thì insertDocument
-        //      (tạo Document mới KHÔNG kèm bản sao), bản sao chưa có thì gom lại và insertCopies(...).
-        throw new UnsupportedOperationException("TODO GĐ2: LibraryService.importFrom");
+
+        if (source == null) {
+            throw new IllegalArgumentException("Nguồn dữ liệu không được null");
+        }
+
+        int numDocsAdded = 0;
+        int numCopiesAdded = 0;
+
+        List<DocumentCopy> copiesToImport = new ArrayList<>();
+
+        // Lấy toàn bộ tài liệu từ nguồn dữ liệu cũ.
+        List<Document> sourceDocuments = source.findAll();
+
+        // Lưu mã bản sao đã được chọn để import, tránh trùng trong nguồn.
+        Set<String> selectedCopyIds = new HashSet<>();
+
+        for (Document sourceDocument : sourceDocuments) {
+
+            String documentId = normalizeId(sourceDocument.getId());
+
+            // Kiểm tra tài liệu đã tồn tại trong repository đích chưa.
+            if (!repository.existsDocument(documentId)) {
+
+                // Tạo Document mới KHÔNG kèm danh sách bản sao.
+                Document newDocument = new Document(
+                        documentId,
+                        sourceDocument.getTitle(),
+                        sourceDocument.getAuthor(),
+                        sourceDocument.getCategory()
+                );
+
+                repository.insertDocument(newDocument);
+                numDocsAdded++;
+            }
+
+            // Kiểm tra và gom các bản sao chưa tồn tại.
+            for (DocumentCopy sourceCopy : sourceDocument.getCopies()) {
+
+                String copyId = normalizeId(sourceCopy.getId());
+
+                if (!selectedCopyIds.add(copyId)) {
+                    continue;
+                }
+
+                if (!repository.existsCopy(copyId)) {
+
+                    copiesToImport.add(new DocumentCopy(
+                            copyId,
+                            documentId,
+                            sourceCopy.getStatus()
+                    ));
+                }
+            }
+        }
+
+        // Thêm tất cả bản sao bằng một lần gọi Repository.
+        // Repository chịu trách nhiệm Transaction.
+        if (!copiesToImport.isEmpty()) {
+            repository.insertCopies(copiesToImport);
+            numCopiesAdded = copiesToImport.size();
+        }
+
+        return new int[]{numDocsAdded, numCopiesAdded};
     }
 
     // ===================== KIỂM TRA DỮ LIỆU =====================
